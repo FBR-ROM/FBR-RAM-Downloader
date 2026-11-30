@@ -23,6 +23,18 @@ fn commands_and_options_parse() {
         cli("apply --sprint").unwrap().command,
         Cmd::Run(Goal::Sprint)
     );
+    assert_eq!(
+        cli("apply --ndiv 72").unwrap().command,
+        Cmd::Run(Goal::Custom(72))
+    );
+    assert_eq!(
+        cli("apply --ndiv 60").unwrap().command,
+        Cmd::Run(Goal::Custom(60))
+    );
+    assert_eq!(
+        cli("apply --ndiv 82").unwrap().command,
+        Cmd::Run(Goal::Custom(82))
+    );
     assert_eq!(cli("restore").unwrap().command, Cmd::Run(Goal::Stock));
     assert_eq!(cli("status").unwrap().command, Cmd::Status);
     assert_eq!(cli("--help").unwrap().command, Cmd::Help);
@@ -62,6 +74,15 @@ fn bad_command_lines_are_refused() {
         "apply --simulate 65",
         "apply --simulate many",
         "apply --turbo",
+        "apply --ndiv",
+        "apply --ndiv 59",
+        "apply --ndiv 83",
+        "apply --ndiv x",
+        "restore --ndiv 70",
+        "status --ndiv 70",
+        "apply --sprint --ndiv 70",
+        "apply --ndiv 70 --sprint",
+        "apply --ndiv 70 --ndiv 72",
     ] {
         assert!(cli(bad).is_err(), "{bad:?}");
     }

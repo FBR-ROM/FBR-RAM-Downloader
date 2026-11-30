@@ -122,6 +122,10 @@ fn headless_demo_modes_run_end_to_end() {
             &["--headless", "--demo", "--sprint"][..],
             "done: hbm 877.5 → 1080.0 MHz (+23%) · 4 cards",
         ),
+        (
+            &["--headless", "--demo", "--ndiv", "72"][..],
+            "done: hbm 877.5 → 972.0 MHz (+11%) · 4 cards",
+        ),
     ] {
         let out = Command::new(bin())
             .env("FBR_V100_AGENT", &agent)

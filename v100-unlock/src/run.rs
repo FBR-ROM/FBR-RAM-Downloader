@@ -19,9 +19,9 @@ use crate::text;
 pub const DAILY_NDIV: u8 = 78;
 /// The sprint clock: 1080 MHz, for short benchmark runs.
 pub const SPRINT_NDIV: u8 = 80;
-/// The highest clock `restore` brings a card down from: 1107 MHz, the V100S
+/// The highest clock this tool sets, or starts from: 1107 MHz, the V100S
 /// rating and the top of the v100-overclock ladders.
-pub const RESTORE_FROM_MAX_NDIV: u8 = 82;
+pub const MAX_NDIV: u8 = 82;
 
 /// Where the progress bar stands after each phase.
 const SURVEYED: f32 = 0.15;
@@ -32,16 +32,20 @@ const METERED: f32 = 0.95;
 pub enum Goal {
     Daily,
     Sprint,
+    /// `--ndiv N`: any step from the card's stock up to [`MAX_NDIV`].
+    Custom(u8),
     Stock,
 }
 
 impl Goal {
     /// The NDIV this goal means for a model. A card is never set below the
-    /// clock it ships at (the V100S ships at 1107 MHz).
+    /// clock it ships at (the V100S ships at 1107 MHz); a custom NDIV below
+    /// it is refused instead.
     fn ndiv_for(self, model: &Model) -> u8 {
         match self {
             Goal::Daily => DAILY_NDIV.max(model.stock_ndiv),
             Goal::Sprint => SPRINT_NDIV.max(model.stock_ndiv),
+            Goal::Custom(ndiv) => ndiv,
             Goal::Stock => model.stock_ndiv,
         }
     }
@@ -138,8 +142,8 @@ fn plan<B: Bar0>(units: &[Unit<B>], goal: Goal, io: &mut Io) -> Result<Vec<Plan>
 }
 
 /// Only start from a state this tool understands: the stock PLL dividers and
-/// a clock from the card's stock up to sprint. `restore` also brings a card
-/// down from anything up to [`RESTORE_FROM_MAX_NDIV`].
+/// a clock from the card's stock up to [`MAX_NDIV`]. A custom goal must not
+/// be below the card's stock.
 fn check_known(card: &Card, from: Coeff, goal: Goal) -> Result<(), Outcome> {
     let who = card.bdf.short();
     if (from.mdiv(), from.pldiv()) != (STOCK_MDIV, STOCK_PLDIV) {
@@ -150,11 +154,16 @@ fn check_known(card: &Card, from: Coeff, goal: Goal) -> Result<(), Outcome> {
         )));
     }
     let stock = card.model.stock_ndiv;
-    let ceiling = match goal {
-        Goal::Stock => RESTORE_FROM_MAX_NDIV,
-        Goal::Daily | Goal::Sprint => SPRINT_NDIV,
+    if let Goal::Custom(ndiv) = goal {
+        if ndiv < stock {
+            return Err(refuse(format!(
+                "{who}: NDIV {ndiv} ({:.1} MHz) is below this card's stock {:.1} MHz",
+                from.with_ndiv(ndiv).mhz(),
+                from.with_ndiv(stock).mhz()
+            )));
+        }
     }
-    .max(stock);
+    let ceiling = MAX_NDIV.max(stock);
     if (stock..=ceiling).contains(&from.ndiv()) {
         return Ok(());
     }
@@ -304,6 +313,11 @@ fn finish<B: Bar0>(
             } else {
                 text::unchanged(&unit.card, plan.from, Some(mhz))
             });
+        }
+    }
+    if let Goal::Custom(ndiv) = goal {
+        if ndiv != DAILY_NDIV {
+            io.note(text::unvalidated(plans[0].to.with_ndiv(ndiv)));
         }
     }
     if !dry && goal != Goal::Stock {

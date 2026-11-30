@@ -90,6 +90,15 @@ pub fn unchanged(card: &Card, at: Coeff, metered: Option<f64>) -> String {
     }
 }
 
+/// The warning a custom clock carries: only the daily clock is validated.
+pub fn unvalidated(to: Coeff) -> String {
+    format!(
+        "NDIV {} ({:.1} MHz) is not validated: memtest it before relying on it",
+        to.ndiv(),
+        to.mhz()
+    )
+}
+
 pub fn put_back(card: &Card, at: Coeff) -> String {
     format!("{} · back at {:.1} MHz", who(card), at.mhz())
 }

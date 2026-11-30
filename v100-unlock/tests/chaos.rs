@@ -15,7 +15,7 @@ use v100_unlock::clock::Clock;
 use v100_unlock::outcome::{Kind, Outcome};
 use v100_unlock::protocol::Line;
 use v100_unlock::regs::HBMPLL_COEFF_MC;
-use v100_unlock::run::{Goal, DAILY_NDIV, RESTORE_FROM_MAX_NDIV, SPRINT_NDIV};
+use v100_unlock::run::{Goal, DAILY_NDIV, MAX_NDIV, SPRINT_NDIV};
 use v100_unlock::sim::Fault;
 
 /// Scenarios per test run; `CHAOS_RUNS` raises it for a long soak.
@@ -77,7 +77,8 @@ fn scenario(rng: &mut Rng) -> Scenario {
             (device, start, fault(rng, start, wild))
         })
         .collect();
-    let goal = rng.pick(&[Goal::Daily, Goal::Sprint, Goal::Stock]);
+    let custom = Goal::Custom(60 + rng.below(u64::from(MAX_NDIV) - 59) as u8);
+    let goal = rng.pick(&[Goal::Daily, Goal::Sprint, custom, Goal::Stock]);
     let cancel = match rng.below(4) {
         0 => Cancel::AfterWrites(rng.below(2 * cards as u64 + 1) as usize),
         1 => Cancel::AtTime(Duration::from_micros(rng.below(700_000))),
@@ -138,6 +139,7 @@ fn target(goal: Goal, stock: u8) -> u8 {
     match goal {
         Goal::Daily => DAILY_NDIV.max(stock),
         Goal::Sprint => SPRINT_NDIV.max(stock),
+        Goal::Custom(ndiv) => ndiv,
         Goal::Stock => stock,
     }
 }
@@ -145,12 +147,10 @@ fn target(goal: Goal, stock: u8) -> u8 {
 /// A card that must stop the run before anything is written.
 fn must_refuse(device: u16, start: u8, fault: Fault, goal: Goal) -> bool {
     let stock = model_for(device).unwrap().stock_ndiv;
-    let ceiling = match goal {
-        Goal::Stock => RESTORE_FROM_MAX_NDIV,
-        Goal::Daily | Goal::Sprint => SPRINT_NDIV,
-    };
-    let known = (stock..=ceiling.max(stock)).contains(&start);
+    let known = (stock..=MAX_NDIV.max(stock)).contains(&start);
+    let below_stock = matches!(goal, Goal::Custom(ndiv) if ndiv < stock);
     !known
+        || below_stock
         || matches!(
             fault,
             Fault::Mixed | Fault::DeadPartition | Fault::NotGv100 | Fault::OddDividers

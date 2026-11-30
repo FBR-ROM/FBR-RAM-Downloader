@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use v100_unlock::outcome::{Kind, Outcome};
 use v100_unlock::protocol::{self, Line, HEADER};
+use v100_unlock::run::Goal;
 
 use crate::hack::{Hack, HackState};
 
@@ -32,7 +33,7 @@ type Received = Result<Line, String>;
 
 pub struct V100Hack {
     host: Option<String>,
-    sprint: bool,
+    goal: Goal,
     dry_run: bool,
     show: Presenter,
     started: Instant,
@@ -43,11 +44,11 @@ pub struct V100Hack {
 
 impl V100Hack {
     /// `host`: a V100 machine to reach over ssh; `None` for this machine.
-    pub fn new(host: Option<String>, sprint: bool, dry_run: bool, fast: bool) -> Self {
+    pub fn new(host: Option<String>, goal: Goal, dry_run: bool, fast: bool) -> Self {
         let dwell = if fast { Duration::ZERO } else { DWELL };
         Self {
             host,
-            sprint,
+            goal,
             dry_run,
             show: Presenter::new(dwell),
             started: Instant::now(),
@@ -64,7 +65,7 @@ impl V100Hack {
     fn command(&self) -> Result<Command, String> {
         // The cracktro always drives the real agent with the machine-readable
         // protocol; `--demo` is handled by StubHack, never the agent.
-        agent_command(&self.host, self.sprint, self.dry_run, false, true)
+        agent_command(&self.host, self.goal, self.dry_run, false, true)
     }
 
     /// Wait for v100-unlock to answer, and for its first word after that, so
@@ -176,11 +177,12 @@ fn demo_agent_path() -> String {
 /// on `host` over ssh. Shared by the cracktro (which reads the `--events`
 /// protocol) and `--headless` (which reads plain text).
 ///
-/// `events` selects the machine-readable protocol; `demo` runs a simulated
-/// 4-card run instead of touching hardware.
+/// `goal` picks the command and clock (`Stock` is `restore`); `events`
+/// selects the machine-readable protocol; `demo` runs a simulated 4-card run
+/// instead of touching hardware.
 pub fn agent_command(
     host: &Option<String>,
-    sprint: bool,
+    goal: Goal,
     dry_run: bool,
     demo: bool,
     events: bool,
@@ -189,29 +191,32 @@ pub fn agent_command(
     let is_root = unsafe { libc::geteuid() } == 0;
     #[cfg(not(unix))]
     let is_root = false;
-    agent_command_for(host, sprint, dry_run, demo, events, is_root)
+    agent_command_for(host, goal, dry_run, demo, events, is_root)
 }
 
 fn agent_command_for(
     host: &Option<String>,
-    sprint: bool,
+    goal: Goal,
     dry_run: bool,
     demo: bool,
     events: bool,
     is_root: bool,
 ) -> Result<Command, String> {
-    let mut args = vec!["apply"];
+    let command = if goal == Goal::Stock { "restore" } else { "apply" };
+    let mut args = vec![command.to_string()];
     if events {
-        args.push("--events");
+        args.push("--events".into());
     }
-    if sprint {
-        args.push("--sprint");
+    match goal {
+        Goal::Sprint => args.push("--sprint".into()),
+        Goal::Custom(ndiv) => args.extend(["--ndiv".into(), ndiv.to_string()]),
+        Goal::Daily | Goal::Stock => {}
     }
     if dry_run {
-        args.push("--dry-run");
+        args.push("--dry-run".into());
     }
     if demo {
-        args.push("--demo");
+        args.push("--demo".into());
     }
     match host {
         Some(host) if host.is_empty() || host.starts_with('-') || host.contains(char::is_whitespace) => {
@@ -266,11 +271,11 @@ fn agent_command_for(
 /// pacing — the same all-or-nothing run, for scripts and systemd.
 pub fn run_headless(
     host: &Option<String>,
-    sprint: bool,
+    goal: Goal,
     dry_run: bool,
     demo: bool,
 ) -> std::process::ExitCode {
-    let mut cmd = match agent_command(host, sprint, dry_run, demo, false) {
+    let mut cmd = match agent_command(host, goal, dry_run, demo, false) {
         Ok(cmd) => cmd,
         Err(e) => {
             eprintln!("{e}");
@@ -534,7 +539,7 @@ mod tests {
         for line in lines {
             tx.send(Ok(line)).unwrap();
         }
-        let mut hack = V100Hack::new(Some("c4130".into()), false, false, true);
+        let mut hack = V100Hack::new(Some("c4130".into()), Goal::Daily, false, true);
         hack.lines = Some(rx);
         hack
     }
@@ -571,10 +576,10 @@ mod tests {
     #[test]
     fn a_host_cannot_smuggle_in_ssh_options() {
         for host in ["-oProxyCommand=sh", "", "c4130 rm"] {
-            let hack = V100Hack::new(Some(host.into()), false, false, false);
+            let hack = V100Hack::new(Some(host.into()), Goal::Daily, false, false);
             assert!(hack.command().is_err(), "{host:?}");
         }
-        assert!(V100Hack::new(Some("c4130".into()), false, false, false).command().is_ok());
+        assert!(V100Hack::new(Some("c4130".into()), Goal::Daily, false, false).command().is_ok());
     }
 
     fn program_args(cmd: &Command) -> (String, Vec<String>) {
@@ -587,7 +592,7 @@ mod tests {
     #[test]
     fn the_cracktro_drives_the_installed_agent_with_the_protocol() {
         let (prog, args) =
-            program_args(&agent_command_for(&None, false, false, false, true, false).unwrap());
+            program_args(&agent_command_for(&None, Goal::Daily, false, false, true, false).unwrap());
         assert_eq!(prog, "sudo");
         assert_eq!(args, vec!["-n", AGENT, "apply", "--events"]);
     }
@@ -595,15 +600,22 @@ mod tests {
     #[test]
     fn a_real_headless_run_goes_through_sudo_too() {
         let (prog, args) =
-            program_args(&agent_command_for(&None, true, true, false, false, false).unwrap());
+            program_args(&agent_command_for(&None, Goal::Sprint, true, false, false, false).unwrap());
         assert_eq!(prog, "sudo");
         assert_eq!(args, vec!["-n", AGENT, "apply", "--sprint", "--dry-run"]);
     }
 
     #[test]
+    fn a_custom_clock_is_passed_on_as_ndiv() {
+        let host = Some("c4130".into());
+        let (_, args) = program_args(&agent_command_for(&host, Goal::Custom(72), false, false, false, false).unwrap());
+        assert!(args.ends_with(&[AGENT.into(), "apply".into(), "--ndiv".into(), "72".into()]), "{args:?}");
+    }
+
+    #[test]
     fn a_root_run_invokes_the_agent_directly_without_sudo() {
         let (prog, args) =
-            program_args(&agent_command_for(&None, false, false, false, false, true).unwrap());
+            program_args(&agent_command_for(&None, Goal::Daily, false, false, false, true).unwrap());
         assert_eq!(prog, AGENT);
         assert_eq!(args, vec!["apply"]);
     }
@@ -627,7 +639,7 @@ mod tests {
     fn handshake_reports_protocol_mismatch_and_early_refusal() {
         let (tx, rx) = mpsc::channel();
         tx.send(Err("v100-unlock 99".into())).unwrap();
-        let mut hack = V100Hack::new(None, false, false, true);
+        let mut hack = V100Hack::new(None, Goal::Daily, false, true);
         let stderr = thread::spawn(|| String::new());
         let err = hack.handshake(&rx, stderr).unwrap_err();
         assert!(err.contains("v100-unlock 99"), "{err}");
@@ -636,14 +648,14 @@ mod tests {
         tx2.send(Ok(Line::Header)).unwrap();
         tx2.send(Ok(Line::End(Outcome::new(Kind::Refused, "no Tesla V100 found"))))
             .unwrap();
-        let mut hack2 = V100Hack::new(None, false, false, true);
+        let mut hack2 = V100Hack::new(None, Goal::Daily, false, true);
         let stderr2 = thread::spawn(|| String::new());
         assert_eq!(hack2.handshake(&rx2, stderr2).unwrap_err(), "no Tesla V100 found");
     }
 
     #[test]
     fn a_simulated_headless_run_needs_no_sudo() {
-        let (prog, args) = program_args(&agent_command(&None, false, false, true, false).unwrap());
+        let (prog, args) = program_args(&agent_command(&None, Goal::Daily, false, true, false).unwrap());
         // No sudo: a simulated run touches no hardware. The agent is the
         // installed one or the one next to this binary.
         assert_ne!(prog, "sudo");
@@ -653,7 +665,7 @@ mod tests {
 
     #[test]
     fn a_remote_run_reaches_the_installed_agent_over_ssh() {
-        let (prog, args) = program_args(&agent_command(&Some("c4130".into()), false, false, false, true).unwrap());
+        let (prog, args) = program_args(&agent_command(&Some("c4130".into()), Goal::Daily, false, false, true).unwrap());
         assert_eq!(prog, "ssh");
         // ... -- c4130 sudo -n <agent> apply --events
         let tail: Vec<&str> = args.iter().map(|s| s.as_str()).collect::<Vec<_>>();

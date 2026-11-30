@@ -11,6 +11,7 @@
 //! Flags:
 //!   --host HOST      run on the V100 machine HOST, over ssh
 //!   --sprint         1080 MHz instead of the daily 1053 MHz
+//!   --ndiv N         27 MHz × N / 2 instead (stock to 82, i.e. 1107 MHz)
 //!   --dry-run        survey and report, write nothing
 //!   --fast           skip the pacing of the status lines
 //!   --demo           the simulated download, no hardware
@@ -38,6 +39,7 @@ use crossterm::{
 use ratatui::{backend::CrosstermBackend, Terminal};
 use std::io;
 use std::time::{Duration, Instant};
+use v100_unlock::run::Goal;
 
 const TICK: Duration = Duration::from_millis(33); // ~30 fps
 
@@ -53,6 +55,8 @@ options:
   --host HOST        run on the V100 machine HOST over ssh
   --dry-run          survey and report, write nothing
   --sprint           1080 MHz (+23%) instead of daily 1053 MHz (+20%)
+  --ndiv N           27 MHz × N / 2 instead, N from the card's stock to 82
+                     (1107 MHz); only 1053 MHz (N = 78) is validated
   --fast             skip status-line pacing in the cracktro
   --grey             use the Grey Quarttrochrome palette (default: Green)
   --dark / --light   force terminal theme instead of auto-detecting
@@ -91,6 +95,8 @@ struct Args {
     host: Option<String>,
     /// `--sprint`: 1080 MHz instead of 1053.
     sprint: bool,
+    /// `--ndiv N`: 27 MHz × N / 2 instead of 1053.
+    ndiv: Option<u8>,
     /// `--dry-run`: survey and report, but write nothing.
     dry_run: bool,
     /// `--fast`: no pacing of the status lines.
@@ -112,6 +118,7 @@ fn parse_args_from<I: IntoIterator<Item = String>>(argv: I) -> Result<Action, St
         demo: false,
         host: None,
         sprint: false,
+        ndiv: None,
         dry_run: false,
         fast: false,
         headless: false,
@@ -181,6 +188,13 @@ fn parse_args_from<I: IntoIterator<Item = String>>(argv: I) -> Result<Action, St
                 args.sprint = true;
                 i += 1;
             }
+            "--ndiv" => {
+                let Some(n) = argv.get(i + 1) else {
+                    return Err("--ndiv needs a value".into());
+                };
+                args.ndiv = Some(v100_unlock::cli::parse_ndiv(n)?);
+                i += 2;
+            }
             "--dry-run" => {
                 args.dry_run = true;
                 i += 1;
@@ -232,7 +246,21 @@ fn parse_args_from<I: IntoIterator<Item = String>>(argv: I) -> Result<Action, St
             other => return Err(format!("unknown option {other:?} (see --help)")),
         }
     }
+    if args.sprint && args.ndiv.is_some() {
+        return Err("--sprint and --ndiv both set the clock: give one".into());
+    }
     Ok(Action::Run(args))
+}
+
+impl Args {
+    /// The clock v100-unlock is asked for.
+    fn goal(&self) -> Goal {
+        match (self.ndiv, self.sprint) {
+            (Some(ndiv), _) => Goal::Custom(ndiv),
+            (None, true) => Goal::Sprint,
+            (None, false) => Goal::Daily,
+        }
+    }
 }
 
 /// The hack to run. This is the single integration point: the starfield, 3D
@@ -242,7 +270,7 @@ fn make_hack(args: &Args) -> Box<dyn hack::Hack> {
     if args.demo {
         return Box::new(hack::StubHack::new());
     }
-    Box::new(v100::V100Hack::new(args.host.clone(), args.sprint, args.dry_run, args.fast))
+    Box::new(v100::V100Hack::new(args.host.clone(), args.goal(), args.dry_run, args.fast))
 }
 
 /// Errors are printed as the plain sentence they are (a `main` that returns
@@ -267,7 +295,7 @@ fn main() -> std::process::ExitCode {
     // the agent's own exit code (0 at target, 2 untouched, 3 put back, 4
     // unknown). No terminal, no cracktro — for scripts and systemd.
     if args.headless {
-        return v100::run_headless(&args.host, args.sprint, args.dry_run, args.demo);
+        return v100::run_headless(&args.host, args.goal(), args.dry_run, args.demo);
     }
     match run_with(args) {
         Ok(()) => std::process::ExitCode::SUCCESS,
@@ -693,6 +721,19 @@ mod tests {
     }
 
     #[test]
+    fn ndiv_picks_a_custom_clock() {
+        let Action::Run(a) = parse(&["--ndiv", "72", "--dry-run"]).unwrap() else {
+            panic!("expected Run");
+        };
+        assert_eq!(a.goal(), Goal::Custom(72));
+        assert!(a.dry_run);
+        let Action::Run(b) = parse(&["--sprint"]).unwrap() else {
+            panic!("expected Run");
+        };
+        assert_eq!(b.goal(), Goal::Sprint);
+    }
+
+    #[test]
     fn dump_and_layout_do_not_swallow_following_flags() {
         let Action::Run(a) = parse(&["--dump", "--grey"]).unwrap() else {
             panic!("expected Run");
@@ -738,6 +779,10 @@ mod tests {
             &["--host=bad host"][..],
             &["--music"][..],
             &["--music="][..],
+            &["--ndiv"][..],
+            &["--ndiv", "99"][..],
+            &["--ndiv", "fast"][..],
+            &["--sprint", "--ndiv", "70"][..],
         ] {
             assert!(parse(bad).is_err(), "{bad:?} should be rejected");
         }

@@ -154,7 +154,7 @@ fn a_hung_card_means_a_power_cycle() {
 
 #[test]
 fn unexpected_starting_clocks_are_refused_without_writing() {
-    for ndiv in [60, 81, 90] {
+    for ndiv in [60, 83, 90] {
         let rig = Rig::new(&[(V100, ndiv, OK)]);
         let (outcome, _) = rig.go(Goal::Daily, &never);
         assert_eq!(outcome.kind, Kind::Refused, "ndiv {ndiv}");
@@ -238,6 +238,53 @@ fn cancelling_before_any_write_changes_nothing() {
         outcome.summary
     );
     assert_eq!(rig.write_count(), 0);
+}
+
+#[test]
+fn a_custom_ndiv_goes_to_that_clock_and_says_it_is_not_validated() {
+    let rig = Rig::v100s(2);
+    let (outcome, lines) = rig.go(Goal::Custom(72), &never);
+    assert_eq!(outcome.kind, Kind::Done, "{}", outcome.summary);
+    assert_eq!(outcome.summary, "hbm 877.5 → 972.0 MHz (+11%) · 2 cards");
+    assert_eq!(rig.ndivs(), [72, 72]);
+    assert!(
+        notes(&lines).contains(&"NDIV 72 (972.0 MHz) is not validated: memtest it before relying on it"),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn a_custom_ndiv_of_the_daily_clock_carries_no_warning() {
+    let rig = Rig::v100s(1);
+    let (outcome, lines) = rig.go(Goal::Custom(78), &never);
+    assert_eq!(outcome.kind, Kind::Done, "{}", outcome.summary);
+    assert!(!notes(&lines).iter().any(|n| n.contains("not validated")), "{lines:?}");
+}
+
+#[test]
+fn a_custom_dry_run_warns_too() {
+    let rig = Rig::v100s(1);
+    let (outcome, lines) = rig.go_dry(Goal::Custom(81), &never, true);
+    assert_eq!(outcome.kind, Kind::Dry, "{}", outcome.summary);
+    assert!(notes(&lines).iter().any(|n| n.contains("NDIV 81 (1093.5 MHz) is not validated")));
+    assert_eq!(rig.write_count(), 0);
+}
+
+#[test]
+fn a_custom_ndiv_below_a_cards_stock_is_refused() {
+    let rig = Rig::new(&[(V100, 65, OK), (V100S, 82, OK)]);
+    let (outcome, _) = rig.go(Goal::Custom(70), &never);
+    assert_eq!(outcome.kind, Kind::Refused, "{}", outcome.summary);
+    assert!(outcome.summary.contains("below this card's stock 1107.0 MHz"), "{}", outcome.summary);
+    assert_eq!(rig.write_count(), 0);
+}
+
+#[test]
+fn apply_brings_a_card_down_from_any_clock_up_to_1107_mhz() {
+    let rig = Rig::new(&[(V100, 81, OK), (V100, 82, OK)]);
+    let (outcome, _) = rig.go(Goal::Daily, &never);
+    assert_eq!(outcome.kind, Kind::Done, "{}", outcome.summary);
+    assert_eq!(rig.ndivs(), [78, 78]);
 }
 
 #[test]
